@@ -1,0 +1,106 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: civicsphere-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-civicsphere}
+      POSTGRES_USER: ${DB_USER:-civicsphere}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-civicsphere}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-civicsphere} -d ${DB_NAME:-civicsphere}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: civicsphere-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  zookeeper:
+    image: bitnami/zookeeper:3.9
+    container_name: civicsphere-zookeeper
+    environment:
+      ALLOW_ANONYMOUS_LOGIN: yes
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: bitnami/kafka:3.8
+    container_name: civicsphere-kafka
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:9092
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      ALLOW_PLAINTEXT_LISTENER: yes
+    ports:
+      - "9092:9092"
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: civicsphere-mosquitto
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+    container_name: civicsphere-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-civicsphere}
+      DB_USER: ${DB_USER:-civicsphere}
+      DB_PASSWORD: ${DB_PASSWORD:-civicsphere}
+      REDIS_HOST: redis
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      JWT_SECRET: ${JWT_SECRET:-civicsphere-local-development-secret-key-change-me-1234567890}
+      SIMULATED_TELEMETRY: ${SIMULATED_TELEMETRY:-true}
+      MQTT_ENABLED: ${MQTT_ENABLED:-false}
+      MQTT_BROKER: tcp://mosquitto:1883
+    ports:
+      - "8080:8080"
+    volumes:
+      - uploads:/app/uploads
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: ../infrastructure/docker/Dockerfile.frontend
+    container_name: civicsphere-frontend
+    depends_on:
+      - backend
+    environment:
+      VITE_API_URL: /api/v1
+    ports:
+      - "3000:80"
+
+volumes:
+  postgres-data:
+  redis-data:
+  uploads:
